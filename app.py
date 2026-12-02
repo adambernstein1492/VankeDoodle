@@ -32,11 +32,12 @@ st.set_page_config(page_title="VankeDoodle", layout="wide",
                    page_icon=str(TAB_ICON) if TAB_ICON.exists() else None)
 
 UMOL_PER_MG_DL = 88.42
-CLOCK_FORMAT = "%Y-%m-%d %H:%M"
 SCHEDULE, INDIVIDUAL = "Regular schedule", "Individual doses"
 AUTO = "Automatic"
 FORECAST_H = 48.0           # how far past the last dose the plot forecasts
-OLDEST_BIRTHDATE = dt.date.today() - dt.timedelta(days=round(30 * 365.25))
+# No calendar dates anywhere (IRB): age is years/months/days and every time is
+# the day of therapy (Day 1 = the day of the first dose) with a clock time.
+# Internally a time is hours since midnight at the start of Day 1.
 
 # The fields start filled in with a plausible patient and regimen so the page
 # shows something useful on first run. Measured levels start EMPTY: example
@@ -44,18 +45,18 @@ OLDEST_BIRTHDATE = dt.date.today() - dt.timedelta(days=round(30 * 365.25))
 # not exist. The example case, levels included, loads only on request.
 DEFAULTS: Dict[str, Any] = {
     "weight_kg": 23.0, "height_cm": 122.0, "sex": "M",
-    "birthdate": dt.date.today() - dt.timedelta(days=round(7 * 365.25)),
+    "age_y": 7, "age_m": 0, "age_d": 0,
     "scr_unit": "mg/dL", "scr_value": 0.33, "gest_age": 38.0,
     "model": "smit2021", "dosing_model": "smit2021", "compare_all": False,
     **{f"overlay_{m}": False for m in vd.MODELS},
     "dose_entry": SCHEDULE,
-    "first_date": dt.date.today(), "first_time": dt.time(8, 0),
+    "first_time": dt.time(8, 0),
     "dose_mg": 450.0, "interval_h": 8.0, "n_doses": 5, "infusion_h": 1.0,
     "cand_dose": 0.0, "cand_interval": 8.0, "cand_infusion": 1.0,
     "show_bands": True, "show_trough": True,
     "case_label": "",
     "table_version": 0,
-    "dose_rows": [{"time_h": 8.0 * i, "amount_mg": 450.0, "infusion_h": 1.0}
+    "dose_rows": [{"time_h": 8.0 + 8.0 * i, "amount_mg": 450.0, "infusion_h": 1.0}
                   for i in range(5)],
     "level_rows": [],
 }
@@ -85,44 +86,51 @@ def run_engine(request_json: str) -> dict:
     return vd.evaluate(json.loads(request_json))
 
 
-def _origin() -> dt.datetime:
-    return dt.datetime.combine(ss.first_date, ss.first_time)
+def _first_dose_h() -> float:
+    """Hour of the first scheduled dose (Day 1 at the first-dose time)."""
+    return ss.first_time.hour + ss.first_time.minute / 60.0
 
 
 # ======================================================================
 # Loading a saved case and picking a row of the regimen grid both write into
 # widget state, so they must run before the widgets are drawn.
 # ======================================================================
-def _hours(value, origin: Optional[dt.datetime]) -> float:
-    """Hours after the first dose, from a clock time or a number of hours."""
-    return vd.to_hours(value, origin) if origin else float(value)
+NO_DATES = ("Calendar dates are not accepted. Give times as hours since midnight at "
+            "the start of Day 1 (the day of the first dose), and the age instead of a "
+            "birthdate.")
+
+
+def _hours(value) -> float:
+    """Hours since the start of Day 1; anything else (a clock string) is refused."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(NO_DATES)
+    return float(value)
 
 
 def apply_case(case: Mapping) -> None:
     """Populate every sidebar input from a request in the evaluate() format."""
     reg, doses, levels = case.get("regimen"), case.get("doses") or [], case.get("levels") or []
-    stamps = ([reg.get("start")] if reg else [d.get("time") for d in doses]) + \
-             [l.get("time") for l in levels]
-    clock = [pd.Timestamp(s.replace("/", "-")).to_pydatetime()
-             for s in stamps if isinstance(s, str)]
-    origin = min(clock) if clock else None    # cases given in hours keep today's first dose
-    if origin:
-        ss.first_date, ss.first_time = origin.date(), origin.time()
-
     p = case.get("patient") or {}
+    if case.get("time_origin") or any(p.get(k) for k in ("birthdate", "dob", "date_of_birth")):
+        raise ValueError(NO_DATES)
+    if reg:
+        start = _hours(reg.get("start", 8.0))
+        if start >= 24:
+            raise ValueError("A regular schedule starts on Day 1 (its start must be "
+                             "under 24 h).")
+        ss.first_time = dt.time(int(start), int(round((start % 1) * 60)) % 60)
+    dose_h = [_hours(d.get("time", d.get("start"))) for d in doses]
+    level_h = [_hours(l["time"]) for l in levels]
+    if min(dose_h + level_h, default=0.0) < 0:
+        raise ValueError("A time falls before Day 1.")
+
     for key in ("weight_kg", "height_cm"):
         if p.get(key) is not None:
             ss[key] = float(p[key])
-    born = p.get("birthdate") or p.get("dob") or p.get("date_of_birth")
-    if born:
-        ss.birthdate = pd.Timestamp(str(born).replace("/", "-")).date()
-    elif p.get("postnatal_age_days") is not None or p.get("age_years") is not None:
-        # an age without a birthdate: count back from the first dose (or today)
+    if p.get("postnatal_age_days") is not None or p.get("age_years") is not None:
         days = (float(p["postnatal_age_days"]) if p.get("postnatal_age_days") is not None
-                else float(p["age_years"]) * 365.25)
-        ss.birthdate = (origin.date() if origin else dt.date.today()) - \
-            dt.timedelta(days=round(days))
-    ss.birthdate = min(max(ss.birthdate, OLDEST_BIRTHDATE), dt.date.today())
+                else float(p["age_years"]) * vd.casefile.DAYS_PER_YEAR)
+        ss.age_y, ss.age_m, ss.age_d = vd.casefile.age_parts(days)
     ss.sex = str(p.get("sex") or "unknown").upper().replace("UNKNOWN", "unknown")
     if p.get("scr_umol_l") is not None:
         ss.scr_unit, ss.scr_value = "µmol/L", float(p["scr_umol_l"])
@@ -139,11 +147,12 @@ def apply_case(case: Mapping) -> None:
         ss.infusion_h = float(reg.get("infusion_h", 1.0))
     if doses:
         ss.dose_entry = INDIVIDUAL
-        ss.dose_rows = [{"time_h": _hours(d.get("time", d.get("start")), origin),
+        ss.dose_rows = [{"time_h": h,
                          "amount_mg": float(d.get("amount_mg", d.get("dose_mg"))),
-                         "infusion_h": float(d.get("infusion_h", 1.0))} for d in doses]
-    ss.level_rows = [{"time_h": _hours(l["time"], origin), "conc_mg_l": float(l["conc_mg_l"])}
-                     for l in levels]
+                         "infusion_h": float(d.get("infusion_h", 1.0))}
+                        for h, d in zip(dose_h, doses)]
+    ss.level_rows = [{"time_h": h, "conc_mg_l": float(l["conc_mg_l"])}
+                     for h, l in zip(level_h, levels)]
 
     o = case.get("options") or {}
     if o.get("model") in vd.MODELS:
@@ -209,28 +218,17 @@ def _convert_scr() -> None:
         ss.scr_value = round(ss.scr_value / UMOL_PER_MG_DL, 2)
 
 
-def _age_on() -> dt.date:
-    """The date the age is taken on: the date of the first dose."""
-    return ss.first_date
+def patient_age() -> Dict[str, float]:
+    """Age at the first dose, from the years/months/days entered."""
+    days = vd.casefile.age_days_from_parts(ss.age_y, ss.age_m, ss.age_d)
+    return {"age_days": days, "age_years": days / vd.casefile.DAYS_PER_YEAR}
 
 
-def patient_age() -> Optional[Dict[str, float]]:
-    """Age from the birthdate, by the engine's own rule; None if the birthdate is
-    after the date the age is taken on (the engine then reports the error)."""
-    try:
-        return vd.age_from_birthdate(ss.birthdate, _age_on())
-    except ValueError:
-        return None
-
-
-def _age_text(age: Optional[Dict[str, float]]) -> str:
-    if age is None:
-        return "-"
-    if age["age_years"] < 1.0:
-        return f"{age['age_days']} days"
+def _age_text(age: Dict[str, float]) -> str:
+    text = f"{ss.age_y} y {ss.age_m} m {ss.age_d} d"
     if age["age_years"] < 2.0:
-        return f"{age['age_years']:.1f} years ({age['age_days']} days)"
-    return f"{age['age_years']:.1f} years"
+        text += f" ({age['age_days']:.0f} days)"
+    return text
 
 
 def patient_summary() -> pd.DataFrame:
@@ -243,64 +241,69 @@ def patient_summary() -> pd.DataFrame:
     scr = (f"{ss.scr_value:.2f} mg/dL" if ss.scr_unit == "mg/dL"
            else f"{ss.scr_value:.1f} µmol/L")
     age = patient_age()
-    rows = [("Birthdate", ss.birthdate.strftime("%Y-%m-%d")),
-            ("Age", _age_text(age)),
+    rows = [("Age", _age_text(age)),
             ("Weight", f"{ss.weight_kg:g} kg"),
             ("Height", f"{ss.height_cm:g} cm"),
             ("Sex", sex),
             ("Serum creatinine", scr)]
-    if age is not None and age["age_years"] < 1.0:
+    if age["age_years"] < 1.0:
         rows += [("Gestational age", f"{ss.gest_age:g} weeks")]
     return pd.DataFrame(rows, columns=["Field", "Value"])
 
 
-def _commit_tables(shift_h: float = 0.0) -> None:
-    """Make the last edited tables the base rows and redraw the editors.
-
-    The editors keep edits relative to the frame they were drawn from, so any
-    change to that frame (a new first-dose time, a loaded case) goes through here.
-    """
-    for live, base in (("dose_rows_live", "dose_rows"), ("level_rows_live", "level_rows")):
-        if ss.get(live) is not None:
-            ss[base] = [dict(r, time_h=r["time_h"] + shift_h) for r in ss[live]]
-    ss.table_version += 1
+CLOCK_PATTERN = r"^\s*([01]?\d|2[0-3]):?([0-5]\d)\s*$"
 
 
-def _new_origin() -> None:
-    """Moving the first dose keeps the clock times already entered where they are."""
-    old = ss.get("origin_used")
-    _commit_tables((old - _origin()).total_seconds() / 3600.0 if old else 0.0)
+def _cell_time(value) -> Optional[dt.time]:
+    """A Time cell ("07:30", "7:30" or "0730") as a time of day; None if blank or
+    not a 24-hour time."""
+    if isinstance(value, dt.time):
+        return value
+    if value is None or (isinstance(value, float) and pd.isna(value)):
+        return None
+    m = re.match(CLOCK_PATTERN, str(value))
+    return dt.time(int(m.group(1)), int(m.group(2))) if m else None
 
 
 def _frame_to_rows(frame: pd.DataFrame) -> List[Dict[str, float]]:
-    """Edited table rows, with clock times stored as hours after the first dose."""
+    """Edited table rows (therapy day + clock time) as hours since the start of Day 1.
+    Incomplete rows are skipped."""
     rows = []
-    for _, r in frame.dropna().iterrows():
-        t = (pd.Timestamp(r["time"]) - pd.Timestamp(_origin())).total_seconds() / 3600.0
-        rows.append({"time_h": t, **{c: float(r[c]) for c in frame.columns if c != "time"}})
+    for _, r in frame.iterrows():
+        clock = _cell_time(r["clock"])
+        values = [r[c] for c in frame.columns if c not in ("day", "clock")]
+        if clock is None or pd.isna(r["day"]) or any(pd.isna(v) for v in values):
+            continue
+        day = max(1, int(r["day"]))
+        rows.append({"time_h": vd.casefile.therapy_hours(day, clock.hour, clock.minute),
+                     **{c: float(r[c]) for c in frame.columns if c not in ("day", "clock")}})
     return rows
 
 
 def _rows_to_frame(rows: List[Dict[str, float]], columns: List[str]) -> pd.DataFrame:
-    """Stored rows as an editable table with clock times."""
+    """Stored rows as an editable table: day of therapy and clock time."""
     frame = pd.DataFrame(rows, columns=columns)
+    days, clocks = [], []
+    for h in frame["time_h"]:
+        day, clock = vd.casefile.day_and_clock(float(h))
+        days.append(day)
+        clocks.append(clock)
     # Typed explicitly: an empty table (no levels yet) would otherwise have object
-    # columns, which the editor refuses to show as clock times and numbers.
-    frame["time"] = pd.to_datetime(pd.Series(
-        [_origin() + dt.timedelta(hours=float(h)) for h in frame["time_h"]],
-        dtype="object"))
+    # columns, which the editor refuses to show as numbers.
+    frame["day"] = pd.Series(days, dtype="Int64")
+    frame["clock"] = pd.Series(clocks, dtype="string")
     numeric = [c for c in columns if c != "time_h"]
     frame[numeric] = frame[numeric].astype("float64")
-    return frame[["time"] + numeric]
+    return frame[["day", "clock"] + numeric]
 
 
-def _time_value(value) -> str:
-    """A table cell as the engine expects it: a clock string."""
-    return pd.Timestamp(value).strftime(CLOCK_FORMAT)
-
-
-def _time_column(label: str):
-    return st.column_config.DatetimeColumn(label, format="YYYY-MM-DD HH:mm", step=60)
+def _time_columns() -> Dict[str, Any]:
+    return {"day": st.column_config.NumberColumn(
+                "Day", min_value=1, max_value=365, step=1, format="%d", required=True,
+                help="Day of therapy: Day 1 is the day of the first dose."),
+            "clock": st.column_config.TextColumn(
+                "Time", required=True, validate=CLOCK_PATTERN,
+                help="24-hour clock time, e.g. 07:30 (0730 also works).")}
 
 
 def _follow_population_model() -> None:
@@ -312,13 +315,11 @@ def dose_summary(block: Mapping) -> pd.DataFrame:
     """The doses being sent to the engine, one row each, for the sidebar table."""
     if "regimen" in block:
         r = block["regimen"]
-        start = pd.Timestamp(r["start"])
-        rows = [(start + pd.Timedelta(hours=i * r["interval_h"]), r["dose_mg"], r["infusion_h"])
+        rows = [(r["start"] + i * r["interval_h"], r["dose_mg"], r["infusion_h"])
                 for i in range(int(r["n_doses"]))]
     else:
-        rows = sorted((pd.Timestamp(d["time"]), d["amount_mg"], d["infusion_h"])
-                      for d in block["doses"])
-    return pd.DataFrame([{"#": i + 1, "Given": t.strftime("%m/%d %H:%M"),
+        rows = sorted((d["time"], d["amount_mg"], d["infusion_h"]) for d in block["doses"])
+    return pd.DataFrame([{"#": i + 1, "Given": vd.casefile.format_therapy_time(t),
                           "Dose (mg)": f"{mg:g}", "Infusion (h)": f"{h:g}"}
                          for i, (t, mg, h) in enumerate(rows)],
                         columns=["#", "Given", "Dose (mg)", "Infusion (h)"])
@@ -326,8 +327,8 @@ def dose_summary(block: Mapping) -> pd.DataFrame:
 
 def level_summary(levels: List[Mapping]) -> pd.DataFrame:
     """The levels being sent to the engine, in time order, for the sidebar table."""
-    rows = sorted((pd.Timestamp(l["time"]), l["conc_mg_l"]) for l in levels)
-    return pd.DataFrame([{"#": i + 1, "Drawn": t.strftime("%m/%d %H:%M"),
+    rows = sorted((l["time"], l["conc_mg_l"]) for l in levels)
+    return pd.DataFrame([{"#": i + 1, "Drawn": vd.casefile.format_therapy_time(t),
                           "Level (mg/L)": f"{c:g}"} for i, (t, c) in enumerate(rows)],
                         columns=["#", "Drawn", "Level (mg/L)"])
 
@@ -346,6 +347,8 @@ with st.sidebar:
                          help="A patient file (.txt) like example_case.txt, which can be "
                               "edited by hand to add doses or levels, or a request in "
                               "JSON (.json).")
+        st.caption("No calendar dates: times are the day of therapy (Day 1 = the day "
+                   "of the first dose) and a clock time; age is years, months, days.")
         st.button("Load the example case", icon=":material/science:", width="stretch",
                   on_click=load_example,
                   help="A made-up 7-year-old on 450 mg q8h with three levels.")
@@ -367,16 +370,19 @@ with st.sidebar:
     # -------------------------------------------------------------- patient
     st.header("Patient")
     with st.popover("Edit patient data", icon=":material/person_edit:", width="stretch"):
+        st.markdown("Age at the first dose")
+        a1, a2, a3 = st.columns(3)
+        a1.number_input("Years", min_value=0, max_value=30, step=1, key="age_y")
+        a2.number_input("Months", min_value=0, max_value=11, step=1, key="age_m")
+        a3.number_input("Days", min_value=0, max_value=31, step=1, key="age_d",
+                        help="For neonates, the postnatal age in days.")
         c1, c2 = st.columns(2)
-        c1.date_input("Birthdate", min_value=OLDEST_BIRTHDATE, max_value=dt.date.today(),
-                      format="YYYY-MM-DD", key="birthdate",
-                      help="Age is worked out from this on the date of the first dose.")
-        c2.selectbox("Sex", ["unknown", "M", "F"], key="sex",
+        c1.selectbox("Sex", ["unknown", "M", "F"], key="sex",
                      help="Only used by the Lamarre 2000 model, through the Schwartz "
                           "coefficient.")
-        c1.number_input("Weight (kg)", min_value=0.4, max_value=250.0, step=0.1,
+        c2.number_input("Weight (kg)", min_value=0.4, max_value=250.0, step=0.1,
                         key="weight_kg")
-        c2.number_input("Height (cm)", min_value=20.0, max_value=220.0, step=0.5,
+        c1.number_input("Height (cm)", min_value=20.0, max_value=220.0, step=0.5,
                         key="height_cm")
         st.radio("Creatinine units", ["mg/dL", "µmol/L"], horizontal=True, key="scr_unit",
                  on_change=_convert_scr)
@@ -384,10 +390,10 @@ with st.sidebar:
                         step=0.01 if ss.scr_unit == "mg/dL" else 1.0, format="%.2f",
                         key="scr_value")
         age = patient_age()
-        if age is not None and age["age_years"] < 1.0:
+        if age["age_years"] < 1.0:
             st.number_input("Gestational age at birth (weeks)", min_value=22.0,
                             max_value=44.0, step=0.5, key="gest_age",
-                            help="With the birthdate this gives postmenstrual age, "
+                            help="With the postnatal age this gives postmenstrual age, "
                                  "which the neonatal models need.")
     st.dataframe(patient_summary(), hide_index=True, width="stretch",
                  column_config={"Field": st.column_config.TextColumn(""),
@@ -407,12 +413,10 @@ with st.sidebar:
     st.header("Vancomycin Dosing Information")
     with st.popover("Edit dosing information", icon=":material/medication:",
                     width="stretch"):
-        c1, c2 = st.columns(2)
-        c1.date_input("First dose date", key="first_date", on_change=_new_origin)
-        c2.time_input("First dose time", key="first_time", on_change=_new_origin)
         st.radio("Dose entry", [SCHEDULE, INDIVIDUAL], horizontal=True, key="dose_entry")
 
         if ss.dose_entry == SCHEDULE:
+            st.time_input("First dose time (Day 1)", key="first_time", step=300)
             c1, c2 = st.columns(2)
             c1.number_input("Dose (mg)", min_value=1.0, step=25.0, key="dose_mg")
             c2.number_input("Interval (h)", min_value=1.0, max_value=72.0, step=1.0,
@@ -425,23 +429,23 @@ with st.sidebar:
             dose_block = {"regimen": {
                 "dose_mg": ss.dose_mg, "interval_h": ss.interval_h,
                 "n_doses": int(ss.n_doses), "infusion_h": ss.infusion_h,
-                "start": _origin().strftime(CLOCK_FORMAT)}}
+                "start": _first_dose_h()}}
         else:
             dose_frame = st.data_editor(
                 _rows_to_frame(ss.dose_rows, ["time_h", "amount_mg", "infusion_h"]),
                 num_rows="dynamic", hide_index=True, width="stretch",
                 key=f"dose_table_{ss.table_version}",
-                column_config={"time": _time_column("Time given"),
+                column_config={**_time_columns(),
                                "amount_mg": st.column_config.NumberColumn("Dose (mg)",
                                                                           step=25.0),
                                "infusion_h": st.column_config.NumberColumn("Infusion (h)",
                                                                            step=0.25)})
             ss.dose_rows_live = _frame_to_rows(dose_frame)
-            st.caption("List every dose actually given - late and missed doses included.")
-            dose_block = {"doses": [{"time": _time_value(r["time"]),
-                                     "amount_mg": float(r["amount_mg"]),
-                                     "infusion_h": float(r["infusion_h"])}
-                                    for _, r in dose_frame.dropna().iterrows()]}
+            st.caption("List every dose actually given - late and missed doses included. "
+                       "Day 1 is the day of the first dose.")
+            dose_block = {"doses": [{"time": r["time_h"], "amount_mg": r["amount_mg"],
+                                     "infusion_h": r["infusion_h"]}
+                                    for r in ss.dose_rows_live]}
     doses_table = dose_summary(dose_block)
     if len(doses_table):
         st.dataframe(doses_table, hide_index=True, width="stretch",
@@ -457,16 +461,15 @@ with st.sidebar:
             _rows_to_frame(ss.level_rows, ["time_h", "conc_mg_l"]),
             num_rows="dynamic", hide_index=True, width="stretch",
             key=f"level_table_{ss.table_version}",
-            column_config={"time": _time_column("Time drawn"),
+            column_config={**_time_columns(),
                            "conc_mg_l": st.column_config.NumberColumn("Measured (mg/L)",
                                                                       step=0.1)})
         st.caption("One level is enough for the Bayesian fit, and it need not be at "
                    "steady state. Two within one interval also enable the two-level "
                    "calculation.")
     ss.level_rows_live = _frame_to_rows(level_frame)
-    ss.origin_used = _origin()
-    levels = [{"time": _time_value(r["time"]), "conc_mg_l": float(r["conc_mg_l"])}
-              for _, r in level_frame.dropna().iterrows() if r["conc_mg_l"] > 0]
+    levels = [{"time": r["time_h"], "conc_mg_l": r["conc_mg_l"]}
+              for r in ss.level_rows_live if r["conc_mg_l"] > 0]
     if levels:
         st.dataframe(level_summary(levels), hide_index=True, width="stretch",
                      column_config={"#": st.column_config.TextColumn("#", width="small")})
@@ -499,14 +502,14 @@ with st.sidebar:
 # ======================================================================
 # Build the request
 # ======================================================================
+_age = patient_age()
 patient: Dict[str, Any] = {"weight_kg": ss.weight_kg, "height_cm": ss.height_cm,
-                           "birthdate": ss.birthdate.isoformat(),
-                           "age_on": _age_on().isoformat()}
+                           "age_years": _age["age_years"],
+                           "postnatal_age_days": _age["age_days"]}
 if ss.sex != "unknown":
     patient["sex"] = ss.sex
 patient["scr_mg_dl" if ss.scr_unit == "mg/dL" else "scr_umol_l"] = ss.scr_value
-_age = patient_age()
-if _age is not None and _age["age_years"] < 1.0:
+if _age["age_years"] < 1.0:
     patient["gestational_age_weeks"] = ss.gest_age
 
 options: Dict[str, Any] = {
@@ -526,7 +529,7 @@ _stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", ss.case_label).strip("_") or "patient"
 with download_slot.container():
     try:
         patient_file = vd.write_case_text(request)
-    except ValueError as exc:                         # e.g. a birthdate after the doses
+    except ValueError as exc:
         patient_file = None
         st.caption(f"The patient file can't be written yet: {exc}")
     if patient_file:
@@ -630,7 +633,7 @@ if ss.get("report"):
     if built_for == report_key:
         report_slot.download_button(
             "Download report (PDF)", data=pdf, mime="application/pdf",
-            file_name=f"{_stem}_report_{dt.datetime.now():%Y%m%d_%H%M}.pdf",
+            file_name=f"{_stem}_report.pdf",
             icon=":material/download:", width="stretch")
     else:
         report_slot.caption("The inputs have changed since the report was made; "

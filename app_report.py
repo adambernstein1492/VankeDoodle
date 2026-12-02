@@ -15,16 +15,17 @@ from __future__ import annotations
 
 import io
 import textwrap
-from datetime import datetime
 from typing import Any, List, Mapping, Optional, Sequence, Tuple
 
 import matplotlib
 matplotlib.use("Agg")
-import matplotlib.dates as mdates                       # noqa: E402
+from matplotlib.ticker import FuncFormatter, MultipleLocator  # noqa: E402
 from matplotlib.backends.backend_pdf import FigureCanvasPdf   # noqa: E402
 from matplotlib.figure import Figure                    # noqa: E402
 from matplotlib.patches import FancyBboxPatch, Rectangle   # noqa: E402
-import pandas as pd                                     # noqa: E402
+
+from vankedoodle.casefile import (DAYS_PER_YEAR, day_and_clock,  # noqa: E402
+                                  format_age, format_therapy_time)
 
 PAGE_W, PAGE_H = 8.5, 11.0          # inches (US Letter)
 MARGIN = 0.5
@@ -50,14 +51,19 @@ DISCLAIMER = (
 # ----------------------------------------------------------------------------
 # small helpers
 # ----------------------------------------------------------------------------
-def _clock(response: Mapping, hours: float) -> datetime:
-    stamp = (pd.Timestamp(response["regimen_given"]["time_origin"])
-             + pd.Timedelta(hours=float(hours)))
-    return stamp.round("s").to_pydatetime()
+# No calendar dates on the report: times are hours since midnight at the start
+# of Day 1 (the day of the first dose), shown as "Day 2 07:30".
+def _clock(response: Mapping, hours: float) -> float:
+    return float(hours)
 
 
-def _fmt_dt(d: datetime) -> str:
-    return d.strftime("%m/%d/%Y %H:%M")
+def _fmt_dt(hours: float) -> str:
+    return format_therapy_time(hours)
+
+
+def _tick_label(hours: float, _pos=None) -> str:
+    day, clock = day_and_clock(hours)
+    return f"Day {day}\n{clock}"
 
 
 def _pct(p: Optional[float]) -> str:
@@ -71,9 +77,12 @@ def _auc_colour(auc: float, target: Mapping) -> str:
 def _age_text(patient: Mapping) -> str:
     days = patient.get("postnatal_age_days")
     years = patient.get("age_years")
-    if days is not None and days < 365.25:
-        return f"{days:.0f} days"
-    return f"{years:.1f} years" if years is not None else "-"
+    if days is None and years is not None:
+        days = float(years) * DAYS_PER_YEAR
+    if days is None:
+        return "-"
+    text = format_age(days)
+    return f"{text}  ({days:.0f} days)" if days < 2 * DAYS_PER_YEAR else text
 
 
 def _regimen_text(e: Mapping, short: bool = False) -> str:
@@ -217,7 +226,10 @@ def _draw_figure(page: _Page, top: float, height: float, response: Mapping,
         ymax = max(ymax, peak_line)
     ax.set_ylim(0, ymax * 1.12)
     ax.set_ylabel("Vancomycin (mg/L)", fontsize=7.5, color=INK)
-    ax.xaxis.set_major_formatter(mdates.DateFormatter("%m/%d\n%H:%M"))
+    span = (ft[-1] if f else t[-1]) - t[0]
+    ax.xaxis.set_major_locator(MultipleLocator(6.0 if span <= 48 else 12.0 if span <= 120
+                                               else 24.0))
+    ax.xaxis.set_major_formatter(FuncFormatter(_tick_label))
     ax.tick_params(labelsize=6.8, colors=INK)
     for side in ("top", "right"):
         ax.spines[side].set_visible(False)
@@ -232,8 +244,7 @@ def _draw_figure(page: _Page, top: float, height: float, response: Mapping,
 def build_report(response: Mapping, entry: Mapping, forecast_entry: Mapping,
                  forecast_exposure: Mapping, options: Sequence[Mapping],
                  case_id: Optional[str] = None,
-                 trough_band: Optional[Tuple[float, float]] = (8.0, 12.0),
-                 generated: Optional[datetime] = None) -> bytes:
+                 trough_band: Optional[Tuple[float, float]] = (8.0, 12.0)) -> bytes:
     """A one-page PDF for one evaluation.
 
     ``entry`` is the population model's result (fit, current exposure, series);
@@ -247,14 +258,11 @@ def build_report(response: Mapping, entry: Mapping, forecast_entry: Mapping,
     target = response["target"]
     peak = target.get("peak_threshold_mg_l")
     p = response["patient"]
-    generated = generated or datetime.now()
 
     # ---------------------------------------------------------------- title
     y = MARGIN
     page.text(x0, y, "Vancomycin AUC-Guided Dosing Report", size=15, weight="bold")
-    page.text(PAGE_W - MARGIN, y + 0.02, f"Generated {_fmt_dt(generated)}", size=7.5,
-              color=MUTED, ha="right")
-    page.text(PAGE_W - MARGIN, y + 0.17,
+    page.text(PAGE_W - MARGIN, y + 0.02,
               f"VankeDoodle {response.get('engine_version', '')}", size=7.5, color=MUTED,
               ha="right")
     y += 0.32
@@ -275,10 +283,8 @@ def build_report(response: Mapping, entry: Mapping, forecast_entry: Mapping,
     page.heading(xl, y, "Patient", col_w)
     page.heading(xr, y, "Pharmacokinetic estimate", col_w)
     y += 0.25
-    born = (datetime.fromisoformat(p["birthdate"]).strftime("%m/%d/%Y")
-            if p.get("birthdate") else "-")
     sex = {"M": "Male", "F": "Female"}.get(p.get("sex") or "", "Not recorded")
-    left_rows = [("Birthdate", f"{born}  (age {_age_text(p)} at first dose)"),
+    left_rows = [("Age at first dose", _age_text(p)),
                  ("Sex", sex),
                  ("Weight / height", f"{p['weight_kg']:g} kg  /  {p['height_cm']:g} cm"),
                  ("Serum creatinine", f"{p['scr_mg_dl']:.2f} mg/dL  ({p['scr_umol_l']:.0f} µmol/L)"),

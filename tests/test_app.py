@@ -6,11 +6,9 @@ elements are inspected. The chart builders are tested directly on a response.
 """
 from __future__ import annotations
 
-import datetime as dt
 import json
 from pathlib import Path
 
-import pandas as pd
 import pytest
 
 import vankedoodle as vd
@@ -134,7 +132,7 @@ def test_current_regimen_is_written_in_green_and_peak_label_sits_below(response)
     assert len(given) == 1
     assert given[0].font.color == app_charts.POSTERIOR_COLOUR
     assert given[0].yref == "paper" and given[0].y == 0.0
-    assert pd.Timestamp(given[0].x) == pd.Timestamp("2026-03-02 08:00")   # first dose
+    assert given[0].x == 8.0                          # first dose: Day 1 08:00
     peak = [a for a in fig.layout.annotations if "peak 50" in a.text]
     assert peak and peak[0].yanchor == "top"                             # below the line
 
@@ -156,6 +154,8 @@ def test_sidebar_shows_doses_and_levels_as_tables(page):
     levels = tables[("#", "Drawn", "Level (mg/L)")]
     assert len(doses) == 5 and list(doses["Dose (mg)"])[0] == "450"
     assert list(levels["Level (mg/L)"]) == ["6.2", "30.2", "8.3"]
+    assert list(doses["Given"])[:2] == ["Day 1 08:00", "Day 1 16:00"]       # no dates
+    assert list(levels["Drawn"]) == ["Day 2 07:30", "Day 2 10:00", "Day 2 15:30"]
     headers = [h.value for h in page.sidebar.header]
     assert "Vancomycin Dosing Information" in headers
     assert "Vancomycin Blood Levels" in headers
@@ -179,15 +179,14 @@ def test_forecast_starts_where_the_fitted_curve_needs_it(response):
     import app_charts
     entry = app_charts.result_for(response)
     f = entry["forecast"]
-    assert f["next_dose_h"] == 40.0                    # last dose at 32 h, every 8 h
+    assert f["next_dose_h"] == 48.0                    # last dose Day 2 16:00, every 8 h
     fig = app_charts.concentration_figure(response)
     fc = next(t for t in fig.data if t.name == "Forecasted concentration")
     assert len(fc.x) > 100
     # the forecast starts at the first forecast dose, where the fitted curve ends
     fitted = next(t for t in fig.data if t.name == "Fitted (smit2021)")
-    assert pd.Timestamp(fc.x[0]) == pd.Timestamp("2026-03-02 08:00") + pd.Timedelta(hours=40)
-    gap = abs(pd.Timestamp(fitted.x[-1]) - pd.Timestamp(fc.x[0]))
-    assert gap < pd.Timedelta(seconds=1)
+    assert fc.x[0] == pytest.approx(48.0)
+    assert abs(fitted.x[-1] - fc.x[0]) < 1e-3
 
 
 def test_auc_readout(response):
@@ -210,7 +209,7 @@ def test_compartment_figure_needs_the_two_level_result(response):
     used = next(t for t in fig.data if t.name == "Levels used")
     assert len(used.x) == 2                  # only the two levels the method used
     one = vd.evaluate({**json.loads(EXAMPLE.read_text(encoding="utf8")),
-                       "levels": [{"time": "2026-03-03 07:30", "conc_mg_l": 6.2}]})
+                       "levels": [{"time": 31.5, "conc_mg_l": 6.2}]})
     assert app_charts.compartment_figure(one) is None
 
 
@@ -317,7 +316,8 @@ def test_app_runs_clean_with_its_defaults(page):
 def test_case_inputs_are_in_the_sidebar_and_result_controls_beside_results(page):
     for key in ("weight_kg", "target_auc", "peak_threshold"):
         assert page.sidebar.number_input(key=key) is not None
-    assert page.sidebar.date_input(key="first_date") is not None
+    assert page.sidebar.number_input(key="age_y") is not None
+    assert not page.sidebar.date_input                 # no calendar dates (IRB)
     assert page.sidebar.number_input(key="peak_threshold").value == 50.0
     assert not [r for r in page.sidebar.radio if r.key == "time_mode"]
     main_keys = {w.key for w in list(page.main.number_input) + list(page.main.checkbox)}
@@ -334,14 +334,15 @@ def _patient_table(page):
 def test_patient_table_shows_neonatal_fields_only_under_one_year(blank):
     page = blank
     fields = list(_patient_table(page)["Field"])
-    assert fields[:2] == ["Birthdate", "Age"]
+    assert fields[0] == "Age" and "Birthdate" not in fields
     assert "Gestational age" not in fields
-    page.sidebar.date_input(key="birthdate").set_value(
-        dt.date.today() - dt.timedelta(days=45)).run()
+    page.sidebar.number_input(key="age_y").set_value(0)
+    page.sidebar.number_input(key="age_m").set_value(1)
+    page.sidebar.number_input(key="age_d").set_value(15).run()
     assert not page.exception
     table = _patient_table(page)
     assert "Gestational age" in set(table["Field"])
-    assert table.set_index("Field").loc["Age", "Value"] == "45 days"
+    assert table.set_index("Field").loc["Age", "Value"] == "0 y 1 m 15 d (45 days)"
     assert page.sidebar.number_input(key="gest_age") is not None
 
 

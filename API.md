@@ -23,6 +23,14 @@ anything that removes or repurposes a field will.
 
 ## Request
 
+> **The app and patient files use no calendar dates.** The Streamlit page and
+> `read_case_text`/`write_case_text` give every time as hours since midnight at
+> the start of Day 1 (the day of the first dose), so Day 2 07:30 is `31.5`, and
+> the age as `age_years` plus `postnatal_age_days`. `vankedoodle.casefile`
+> has the helpers (`therapy_hours`, `day_and_clock`, `format_therapy_time`,
+> `age_days_from_parts`, `format_age`). The engine itself still accepts clock
+> strings and birthdates when called directly from code.
+
 ```jsonc
 {
   "case_id": "example-001",            // optional, echoed back and stored on the record

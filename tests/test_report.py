@@ -55,12 +55,10 @@ def test_report_handles_other_cases_on_one_page(changes):
 
 def test_report_stays_on_one_page_with_many_levels():
     req = _case()
-    req["doses"] += [{"time": f"2026-03-04 {h:02d}:00", "amount_mg": 400, "infusion_h": 1}
-                     for h in (0, 8, 16)]
+    req["doses"] += [{"time": 48.0 + h, "amount_mg": 400, "infusion_h": 1}
+                     for h in (0, 8, 16)]                     # Day 3 00:00, 08:00, 16:00
     req["levels"] += [{"time": t, "conc_mg_l": c} for t, c in
-                      (("2026-03-03 23:30", 7.0), ("2026-03-04 02:00", 29.0),
-                       ("2026-03-04 07:30", 7.5), ("2026-03-04 10:00", 27.0),
-                       ("2026-03-04 15:30", 8.0))]
+                      ((47.5, 7.0), (50.0, 29.0), (55.5, 7.5), (58.0, 27.0), (63.5, 8.0))]
     assert _pages(_report(req)) == 1
 
 
@@ -95,3 +93,21 @@ def test_report_withholds_the_dose_when_the_levels_cannot_match_the_doses():
     text = " ".join(written)
     assert "NO DOSE RECOMMENDED" in text                  # headings are upper case
     assert "MODEL-SUGGESTED REGIMEN" not in text
+
+
+def test_report_shows_no_calendar_dates():
+    import app_report
+    written = []
+    original = app_report._Page.text
+    def spy(self, x, y, s, *a, **k):
+        written.append(str(s))
+        return original(self, x, y, s, *a, **k)
+    app_report._Page.text = spy
+    try:
+        _report(_case())
+    finally:
+        app_report._Page.text = original
+    text = " ".join(written)
+    assert not re.search(r"\d{1,4}/\d{1,2}/\d{2,4}|\d{4}-\d{2}-\d{2}", text)
+    assert "Generated" not in text and "Birthdate" not in text
+    assert "Day 1 08:00" in text and "7 y 0 m 0 d" in text

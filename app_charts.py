@@ -10,10 +10,13 @@ backgrounds, faint grid lines, and one colour per meaning throughout the page.
 """
 from __future__ import annotations
 
+import math
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import pandas as pd
 import plotly.graph_objects as go
+
+from vankedoodle.casefile import day_and_clock, format_therapy_time
 
 PRIOR_COLOUR = "#95a5a6"
 POSTERIOR_COLOUR = "#2ecc71"
@@ -106,20 +109,34 @@ DEFAULT_LAYERS = {
 }
 
 
+TIME_AXIS_TITLE = "Day of therapy and time"
+
+
 def _clock(response: Mapping):
-    """A function mapping hours after the first dose to clock time, when known."""
-    origin = (response.get("regimen_given") or {}).get("time_origin")
-    if not origin:
-        return lambda hours: list(hours)
-    t0 = pd.Timestamp(origin)
-    return lambda hours: [t0 + pd.Timedelta(hours=float(h)) for h in hours]
+    """The plot's x values: hours since midnight at the start of Day 1 (no
+    calendar dates are ever shown; the ticks are labelled with day and time)."""
+    return lambda hours: [float(h) for h in hours]
 
 
 def _when(response: Mapping, hours: float) -> str:
-    origin = (response.get("regimen_given") or {}).get("time_origin")
-    if not origin:
-        return f"hour {hours:g}"
-    return (pd.Timestamp(origin) + pd.Timedelta(hours=float(hours))).strftime("%b %d %H:%M")
+    """'Day 2 07:30'."""
+    return format_therapy_time(hours)
+
+
+def day_ticks(start_h: float, end_h: float, visible_h: float) -> Tuple[List[float], List[str]]:
+    """Tick positions and 'Day N<br>HH:MM' labels from ``start_h`` to ``end_h``,
+    spaced for the width actually on screen (``visible_h``)."""
+    step = 3.0 if visible_h <= 18 else 6.0 if visible_h <= 42 else \
+        12.0 if visible_h <= 100 else 24.0
+    first = math.floor(start_h / step) * step
+    vals, text = [], []
+    h = first
+    while h <= end_h + 1e-9:
+        day, clock = day_and_clock(h)
+        vals.append(h)
+        text.append(f"Day {day}<br>{clock}")
+        h += step
+    return vals, text
 
 
 def two_level_caption(response: Mapping) -> str:
@@ -278,8 +295,7 @@ def concentration_figure(response: Mapping, model: Optional[str] = None,
                                  mode="markers", marker=dict(color=LEVEL_COLOUR, size=10),
                                  name="Measured levels"))
 
-    fig = _style(fig, "Time" if response["regimen_given"].get("time_origin")
-                 else "Hours after the first dose", "Vancomycin (mg/L)")
+    fig = _style(fig, TIME_AXIS_TITLE, "Vancomycin (mg/L)")
 
     # Leave headroom above the highest curve and the peak line for the labels.
     ys = [v for t in fig.data if t.y is not None for v in t.y if v is not None]
@@ -304,6 +320,8 @@ def concentration_figure(response: Mapping, model: Optional[str] = None,
                          rangeslider=dict(visible=True, thickness=0.07,
                                           bgcolor="rgba(128,128,128,0.08)"))
         fig.update_layout(dragmode="pan")
+    tick_vals, tick_text = day_ticks(min(0.0, s["time_h"][0]), end_h, end_h - start_h)
+    fig.update_xaxes(tickmode="array", tickvals=tick_vals, ticktext=tick_text)
     labels = []
     if show["fitted"]:
         labels.append((start_h, given_label(response), POSTERIOR_COLOUR))

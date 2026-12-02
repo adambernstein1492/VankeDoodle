@@ -34,8 +34,12 @@ streamlit run app.py
 
 The case is entered in the sidebar: the patient, the vancomycin doses given (a
 regular schedule or a list) and the blood levels drawn are each entered in a
-pop-over and shown as a summary table; the model is chosen above them. All times
-are clock times. Targets (AUC24 500, range 400-600), the peak ceiling
+pop-over and shown as a summary table; the model is chosen above them. **No
+calendar dates are entered or shown anywhere** (an IRB requirement): age is
+entered as years, months and days, and every dose and level time as the day of
+therapy (Day 1 = the day of the first dose) plus a 24-hour clock time, e.g.
+Day 2 07:30. Internally a time is hours since midnight at the start of Day 1.
+Targets (AUC24 500, range 400-600), the peak ceiling
 (50 mg/L), the trough range shaded on the plot (8-12 mg/L) and dose rounding are
 under **Settings** at the bottom, with a button to restore those defaults. A case can be loaded from or saved
 to a `.json` file in the same format as `example_case.json`. The main area shows,
@@ -95,9 +99,10 @@ and the theme in `.streamlit/config.toml`. Nothing needs secrets.
 **Privacy.** A public app can be opened by anyone with its link. The app keeps
 nothing between sessions — no database, no files written on the server — but
 whatever is typed in is processed on Streamlit's servers. Do not enter names,
-initials, MRNs or real dates of birth: use a study ID as the case label and, if a
-birthdate is needed for age, shift it back (and the dose and level dates with it) so
-the intervals and ages are preserved but the dates are not real.
+initials or MRNs: use a study ID as the case label. The app takes no dates at
+all: there is no birthdate field, times are days of therapy, the report carries
+no date (not even when it was generated), and patient files containing a date
+are refused.
 
 ## The logo
 
@@ -129,7 +134,7 @@ same format. `example_case.txt` is an example:
 
 ```text
 Patient ID: example-001
-Birthdate: 03/02/2019
+Age: 7 y 0 m 0 d
 Sex: M
 Weight (kg): 23
 Height (cm): 122
@@ -137,22 +142,26 @@ Creatinine (mg/dL): 0.33
 Model: smit2021
 
 [Doses]
-# Date       Time   Dose (mg)  Infusion (h)
-03/02/2026   08:00  450        1
-03/02/2026   16:00  450        1
+# Day   Time   Dose (mg)  Infusion (h)
+1      08:00  450        1
+1      16:00  450        1
 
 [Levels]
-# Date       Time   Level (mg/L)
-03/03/2026   07:30  6.2
+# Day   Time   Level (mg/L)
+2      07:30  6.2
 ```
 
-Dates are MM/DD/YYYY and times 24-hour HH:MM. `Creatinine (umol/L)` may be
+Each time is the day of therapy (Day 1 = the day of the first dose) and a
+24-hour HH:MM clock time; age is at the first dose. `Creatinine (umol/L)` may be
 used instead of mg/dL, `Gestational age (weeks)` added for infants under one,
 and `Sex` and `Patient ID` are optional. Lines starting with `#` are notes.
 Reading is forgiving: keys in any case, units optional, values separated by
-spaces, tabs or commas, infusion time defaulting to one hour, and ISO dates
-(YYYY-MM-DD) accepted, so vancydoodle's `input.txt` files load too. A file with
-mistakes is rejected with every problem listed by line number. In code:
+spaces, tabs or commas, a day written `2`, `D2` or `Day 2`, age as
+`2 y 3 m 15 d`, `18 months` or `Age (days): 12`, and infusion time defaulting
+to one hour. A birthdate or a calendar date is refused with a message saying
+what to write instead (so old date-based files, including vancydoodle's
+`input.txt`, no longer load). A file with mistakes is rejected with every
+problem listed by line number. In code:
 `vd.read_case_text(text)` gives a request for `evaluate()`, and
 `vd.write_case_text(request)` writes one back.
 
@@ -379,7 +388,7 @@ Those virtual subjects are a test of the estimator, not clinical evidence. They
 say nothing about performance in real patients — that is what the prospective
 study is for.
 
-`pytest` runs 188 tests covering: the published typical parameter values and every
+`pytest` runs 200 tests covering: the published typical parameter values and every
 covariate term of all six models, reproduced at covariate values where each term
 reduces to a known constant; each maturation function equalling 0.5 at its own
 midpoint; Colin's clearance reaching 90 % of adult by 2 years PMA and its published

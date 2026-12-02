@@ -1,9 +1,10 @@
 # VankeDoodle patient file
 # Lines starting with # are notes and are ignored.
-# Dates are MM/DD/YYYY and times are 24-hour HH:MM.
+# No calendar dates: times are the day of therapy (Day 1 = the day of the
+# first dose) and a 24-hour HH:MM clock time; age is years, months, days.
 
 Patient ID: example-001
-Birthdate: 03/02/2019
+Age: 7 y 0 m 0 d
 Sex: M
 Weight (kg): 23
 Height (cm): 122
@@ -11,15 +12,15 @@ Creatinine (mg/dL): 0.33
 Model: smit2021
 
 [Doses]
-# Date       Time   Dose (mg)  Infusion (h)
-03/02/2026   08:00  450        1
-03/02/2026   16:00  450        1
-03/03/2026   00:00  450        1
-03/03/2026   08:00  450        1
-03/03/2026   16:00  450        1
+# Day   Time   Dose (mg)  Infusion (h)
+1      08:00  450        1
+1      16:00  450        1
+2      00:00  450        1
+2      08:00  450        1
+2      16:00  450        1
 
 [Levels]
-# Date       Time   Level (mg/L)
-03/03/2026   07:30  6.2
-03/03/2026   10:00  30.2
-03/03/2026   15:30  8.3
+# Day   Time   Level (mg/L)
+2      07:30  6.2
+2      10:00  30.2
+2      15:30  8.3

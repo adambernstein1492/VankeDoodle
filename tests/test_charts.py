@@ -41,3 +41,19 @@ def test_long_history_opens_on_the_last_three_days_and_scrolls():
     assert fig.layout.xaxis.rangeslider.visible
     assert fig.layout.dragmode == "pan"
     assert any((tr.name or "").startswith("Forecasted") for tr in fig.data)   # bands are unnamed
+
+
+def test_time_axis_is_labelled_with_therapy_day_not_dates():
+    resp, entry = _response(5)
+    fig = app_charts.concentration_figure(resp, entry["model"])
+    assert fig.layout.xaxis.title.text == app_charts.TIME_AXIS_TITLE
+    assert fig.layout.xaxis.ticktext[0].startswith("Day 1<br>")
+    assert all(isinstance(v, float) for v in fig.data[0].x)
+    assert app_charts._when(resp, 62.5) == "Day 3 14:30"
+
+
+def test_day_ticks_space_for_the_visible_width():
+    vals, text = app_charts.day_ticks(0.0, 24.0, 24.0)
+    assert vals[1] - vals[0] == 6.0 and text[1] == "Day 1<br>06:00"
+    vals, _ = app_charts.day_ticks(0.0, 240.0, 120.0)
+    assert vals[1] - vals[0] == 24.0
