@@ -19,9 +19,37 @@ from typing import Any, Dict, List, Mapping, Optional
 import pandas as pd
 import streamlit as st
 
-import vankedoodle as vd
-import app_charts as charts
-import app_report
+
+
+def _load_engine():
+    """Import the engine and the chart/report helpers, re-importing them when
+    their source has changed.
+
+    On a code update Streamlit re-runs this script but keeps modules already
+    imported, so a running server would pair the new page with the old engine
+    (e.g. "module has no attribute ..."). The modification times of the source
+    files are compared with those seen at import and, if any differ, every one
+    of these modules is dropped and imported afresh.
+    """
+    import importlib
+    import sys
+    here = Path(__file__).resolve().parent
+    files = sorted((here / "vankedoodle").glob("*.py")) + \
+        [here / "app_charts.py", here / "app_report.py"]
+    stamp = tuple((f.name, f.stat().st_mtime_ns) for f in files if f.exists())
+    loaded = sys.modules.get("vankedoodle")
+    if loaded is not None and getattr(loaded, "_source_stamp", None) != stamp:
+        for name in list(sys.modules):
+            if name == "vankedoodle" or name.startswith("vankedoodle.") or \
+                    name in ("app_charts", "app_report"):
+                del sys.modules[name]
+    engine = importlib.import_module("vankedoodle")
+    engine._source_stamp = stamp
+    return (engine, importlib.import_module("app_charts"),
+            importlib.import_module("app_report"))
+
+
+vd, charts, app_report = _load_engine()
 
 ASSETS = Path(__file__).resolve().parent / "assets"
 EXAMPLE_CASE = ASSETS.parent / "example_case.txt"
